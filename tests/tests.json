@@ -1,0 +1,73 @@
+[
+  {
+    "name": "Upload a short video from the admin dashboard and view it in the shop",
+    "sanity": true,
+    "viewport": "mobile",
+    "covers": [
+      "admin video file upload",
+      "secure storage",
+      "signed video playback",
+      "mobile upload flow"
+    ],
+    "description": "Checks an authorized administrator can upload a small video from a phone and publish it into the customer-facing video feed.",
+    "steps": [
+      "Sign in to the admin dashboard",
+      "Choose a video file under 3 MB from the device",
+      "Enter a title and publish the video",
+      "Open Style videos on the storefront"
+    ],
+    "expected": "The upload succeeds, the clip appears in the vertical style feed and it plays on the mobile storefront."
+  },
+  {
+    "name": "Browse products and place a KSh order",
+    "viewport": "desktop",
+    "covers": [
+      "product catalogue",
+      "KSh pricing",
+      "shopping bag",
+      "checkout",
+      "WhatsApp order confirmation"
+    ],
+    "description": "Checks the customer shopping journey and order creation.",
+    "steps": [
+      "Browse a product category",
+      "Add a product to the bag",
+      "Enter customer details at checkout",
+      "Place the order and continue on WhatsApp"
+    ],
+    "expected": "The order is saved with the catalogue KSh total and a WhatsApp follow-up link is available."
+  },
+  {
+    "name": "Switch themes and use the shop on a phone",
+    "viewport": "mobile",
+    "covers": [
+      "light and dark mode",
+      "responsive mobile navigation",
+      "mobile checkout layout"
+    ],
+    "description": "Checks the theme switch and key shopping controls at phone width.",
+    "steps": [
+      "Open the shop at mobile width",
+      "Open and close the navigation menu",
+      "Switch to dark mode",
+      "Open the shopping bag"
+    ],
+    "expected": "The layout fits the phone viewport, controls remain usable and the theme changes without horizontal scrolling."
+  },
+  {
+    "name": "Reject invalid or oversized video uploads",
+    "viewport": "desktop",
+    "covers": [
+      "video upload size validation",
+      "video MIME validation",
+      "admin authorization"
+    ],
+    "description": "Checks upload validation prevents unsupported or oversized files and protects the upload endpoint.",
+    "steps": [
+      "Sign in as an administrator",
+      "Choose a video larger than 3 MB or an unsupported file",
+      "Attempt to publish"
+    ],
+    "expected": "The app displays a clear validation message and does not publish the invalid file."
+  }
+]

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, auth } from '@appdeploy/client';
+import { useAuth, useClerk, useUser } from '@clerk/react';
+import { api, setApiTokenGetter } from './lib/api';
 import {
   Search,
   ShoppingBag,
@@ -9,14 +10,12 @@ import {
   Plus,
   Minus,
   Trash2,
-  Instagram,
   MapPin,
   Phone,
   ArrowLeft,
   Check,
   ShieldCheck,
   Package,
-  LayoutDashboard,
   LogOut,
   Pencil,
   Eye,
@@ -91,7 +90,6 @@ function App() {
     total: number;
   } | null>(null);
   const [notice, setNotice] = useState('');
-  const [user, setUser] = useState<any>(null);
   const [admin, setAdmin] = useState(false);
   const [adminData, setAdminData] = useState<{
     products: Product[];
@@ -118,6 +116,19 @@ function App() {
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoSaving, setVideoSaving] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (localStorage.getItem('extra-fashion-theme') as 'light' | 'dark') || 'light');
+  const { getToken, isSignedIn } = useAuth();
+  const { openSignIn, signOut } = useClerk();
+  const { user: clerkUser } = useUser();
+  const user = clerkUser
+    ? {
+        name: clerkUser.fullName,
+        email: clerkUser.primaryEmailAddress?.emailAddress,
+      }
+    : null;
+
+  useEffect(() => {
+    setApiTokenGetter(getToken);
+  }, [getToken]);
 
   useEffect(() => {
     let alive = true;
@@ -133,14 +144,6 @@ function App() {
           );
       });
     api.get('/api/storefront/videos').then(({ data }) => { if (alive) setVideos(data.videos || []); }).catch(() => {});
-    auth
-      .getUser()
-      .then(u => {
-        if (alive) setUser(u);
-      })
-      .catch(() => {
-        if (alive) setUser(null);
-      });
     return () => {
       alive = false;
     };
@@ -203,9 +206,9 @@ function App() {
     );
   }
   async function openAdmin() {
-    if (!user) {
+    if (!isSignedIn) {
       try {
-        await auth.signInWithRedirect();
+        await openSignIn();
       } catch (e) {
         setNotice(
           e instanceof Error
@@ -259,16 +262,13 @@ function App() {
     setSaving(true);
     try {
       let image = draft.image;
-      let imagePath = editing?.imagePath || '';
       if (productImageFile) {
         if (productImageFile.size > 4 * 1024 * 1024) throw new Error('Please choose an image under 4 MB.');
         if (!productImageFile.type.startsWith('image/')) throw new Error('Choose an image file such as JPG, PNG or WebP.');
-        const base64 = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read this image file.')); reader.readAsDataURL(productImageFile); });
-        const { data: uploaded } = await api.post('/api/admin/products/image-upload', { filename: productImageFile.name, contentType: productImageFile.type, base64 });
+        const { data: uploaded } = await api.uploadFile<{ url: string; path: string }>('/api/admin/products/image-upload', productImageFile);
         image = uploaded.url;
-        imagePath = uploaded.path;
       }
-      const payload = { ...draft, image, imagePath, price: Number(draft.price), active: true };
+      const payload = { ...draft, image, price: Number(draft.price), active: true };
       if (editing) await api.put('/api/admin/products/' + editing.id, payload);
       else await api.post('/api/admin/products', payload);
       await refreshAdmin();
@@ -314,9 +314,8 @@ function App() {
       let payload: Record<string, string> = { ...videoDraft };
       if (videoFile) {
         if (videoFile.size > 3 * 1024 * 1024) throw new Error('Please choose a video under 3 MB. Compress longer clips before uploading.');
-        const base64 = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read this video file.')); reader.readAsDataURL(videoFile); });
-        const { data: uploaded } = await api.post('/api/admin/videos/upload', { filename: videoFile.name, contentType: videoFile.type || 'video/mp4', base64 });
-        payload = { ...payload, videoPath: uploaded.path, videoUrl: '' };
+        const { data: uploaded } = await api.uploadFile<{ url: string; path: string }>('/api/admin/videos/upload', videoFile);
+        payload = { ...payload, videoUrl: uploaded.url };
       }
       await api.post('/api/admin/videos', payload);
       const { data } = await api.get('/api/storefront/videos');
@@ -951,8 +950,7 @@ function App() {
             <button
               className="button button-outline"
               onClick={() =>
-                auth.signOut().then(() => {
-                  setUser(null);
+                signOut().then(() => {
                   setAdmin(false);
                   navigate('home');
                 })

@@ -4,6 +4,9 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   base: './',
+  server: {
+    allowedHosts: ['sb-1wbg0lzy18ks.vercel.run'],
+  },
   build: {
     outDir: 'dist',
     sourcemap: false,

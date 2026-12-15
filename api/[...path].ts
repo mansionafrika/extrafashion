@@ -1,6 +1,4 @@
-import { verifyToken } from '@clerk/backend';
-import { neon } from '@neondatabase/serverless';
-import { put } from '@vercel/blob';
+import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -56,11 +54,6 @@ type OrderRow = {
   created_at: string;
 };
 
-type SqlQuery = <Row extends Record<string, unknown>>(
-  strings: TemplateStringsArray,
-  ...params: unknown[]
-) => Promise<Row[]>;
-
 class HttpError extends Error {
   constructor(
     message: string,
@@ -76,12 +69,12 @@ function requiredEnv(name: string) {
   return value;
 }
 
-function database(): SqlQuery {
-  const query = neon(requiredEnv('DATABASE_URL'));
-  return async <Row extends Record<string, unknown>>(
-    strings: TemplateStringsArray,
-    ...params: unknown[]
-  ) => (await query(strings, ...params)) as Row[];
+function supabaseAdmin() {
+  return createClient(
+    requiredEnv('SUPABASE_URL'),
+    requiredEnv('SUPABASE_SECRET_KEY'),
+    { auth: { autoRefreshToken: false, persistSession: false } }
+  );
 }
 
 function cleanText(value: unknown, max = 240) {
@@ -140,6 +133,19 @@ async function readJson(req: VercelRequest) {
   }
 }
 
+async function readFile(req: VercelRequest, maxBytes: number) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > maxBytes) throw new HttpError('The selected file is too large.', 413);
+    chunks.push(buffer);
+  }
+  if (size === 0) throw new HttpError('The selected file is empty.', 400);
+  return Buffer.concat(chunks);
+}
+
 async function requireAdmin(req: VercelRequest) {
   const authorization = req.headers.authorization;
   const token =
@@ -148,17 +154,16 @@ async function requireAdmin(req: VercelRequest) {
       : '';
   if (!token) throw new HttpError('Sign in to continue.', 401);
 
-  const secretKey = requiredEnv('CLERK_SECRET_KEY');
-  const adminUserId = requiredEnv('CLERK_ADMIN_USER_ID');
-  let claims: Awaited<ReturnType<typeof verifyToken>>;
-  try {
-    claims = await verifyToken(token, { secretKey });
-  } catch {
+  const adminUserId = requiredEnv('SUPABASE_ADMIN_USER_ID');
+  const supabase = supabaseAdmin();
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) {
     throw new HttpError('Your session is invalid or has expired.', 401);
   }
-  if (claims.sub !== adminUserId) {
+  if (data.user.id !== adminUserId) {
     throw new HttpError('Admin access is restricted.', 403);
   }
+  return supabase;
 }
 
 function contentLength(req: VercelRequest) {
@@ -171,7 +176,7 @@ async function upload(
   res: VercelResponse,
   kind: 'image' | 'video'
 ) {
-  await requireAdmin(req);
+  const supabase = await requireAdmin(req);
   const contentType = req.headers['content-type'];
   const mime = typeof contentType === 'string' ? contentType.toLowerCase() : '';
   const imageTypes: Record<string, string> = {
@@ -205,14 +210,24 @@ async function upload(
     );
   }
 
-  const pathname = `${kind === 'image' ? 'products' : 'videos'}/${randomUUID()}.${allowedTypes[mime]}`;
-  const blob = await put(pathname, req, {
-    access: 'public',
-    addRandomSuffix: false,
-    contentType: mime,
-    token: requiredEnv('BLOB_READ_WRITE_TOKEN'),
-  });
-  res.status(201).json({ path: blob.pathname, url: blob.url });
+  const body = await readFile(req, maxBytes);
+  if (body.length !== size) {
+    throw new HttpError('The upload size did not match the request.', 400);
+  }
+  const path = `${kind === 'image' ? 'products' : 'videos'}/${randomUUID()}.${allowedTypes[mime]}`;
+  const { data, error } = await supabase.storage
+    .from('product-media')
+    .upload(path, body, {
+      cacheControl: '31536000',
+      contentType: mime,
+      upsert: false,
+    });
+  if (error) throw error;
+
+  const { data: publicUrl } = supabase.storage
+    .from('product-media')
+    .getPublicUrl(data.path);
+  res.status(201).json({ path: data.path, url: publicUrl.publicUrl });
 }
 
 function validVideoUrl(value: string) {
@@ -239,28 +254,30 @@ async function route(
     return;
   }
 
-  const sql = database();
+  const supabase = path.startsWith('/api/admin/')
+    ? await requireAdmin(req)
+    : supabaseAdmin();
 
   if (method === 'GET' && path === '/api/storefront/catalog') {
-    const products = await sql<ProductRow>`
-      SELECT id, name, category, description, price, image, badge, active
-      FROM products
-      WHERE active = true
-      ORDER BY created_at ASC
-      LIMIT 100
-    `;
-    return res.status(200).json({ products: products.map(productView) });
+    const { data, error } = await supabase
+      .from('products')
+      .select('id, name, category, description, price, image, badge, active')
+      .eq('active', true)
+      .order('created_at', { ascending: true })
+      .limit(100);
+    if (error) throw error;
+    return res.status(200).json({ products: (data || []).map(productView) });
   }
 
   if (method === 'GET' && path === '/api/storefront/videos') {
-    const videos = await sql<VideoRow>`
-      SELECT id, title, caption, video_url, cover_url, created_at, active
-      FROM videos
-      WHERE active = true
-      ORDER BY created_at DESC
-      LIMIT 100
-    `;
-    return res.status(200).json({ videos: videos.map(videoView) });
+    const { data, error } = await supabase
+      .from('videos')
+      .select('id, title, caption, video_url, cover_url, created_at, active')
+      .eq('active', true)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    return res.status(200).json({ videos: (data || []).map(videoView) });
   }
 
   if (method === 'POST' && path === '/api/storefront/orders') {
@@ -293,12 +310,13 @@ async function route(
     });
     const ids = [...new Set(requested.map(item => item.id).filter(Boolean))];
     if (ids.length === 0) throw new HttpError('Your shopping bag is invalid.', 400);
-    const products = await sql<ProductRow>`
-      SELECT id, name, category, description, price, image, badge, active
-      FROM products
-      WHERE id = ANY(${ids}::text[]) AND active = true
-    `;
-    const byId = new Map(products.map(product => [product.id, product]));
+    const { data: products, error: productsError } = await supabase
+      .from('products')
+      .select('id, name, price, image')
+      .in('id', ids)
+      .eq('active', true);
+    if (productsError) throw productsError;
+    const byId = new Map((products || []).map(product => [product.id, product]));
     const items = requested.map(line => {
       const product = byId.get(line.id);
       return product
@@ -327,20 +345,27 @@ async function route(
       throw new HttpError('Please refresh and try placing your order again.', 400);
     }
     const orderNumber = `EF-${requestId.slice(-8).toUpperCase()}`;
-    const created = await sql<{ id: string }>`
-      INSERT INTO orders
-        (id, order_number, customer, items, total, status, payment_status)
-      VALUES
-        (${requestId}, ${orderNumber}, ${JSON.stringify(customer)}::jsonb,
-         ${JSON.stringify(orderItems)}::jsonb, ${total}, 'New order',
-         'Awaiting confirmation')
-      ON CONFLICT (id) DO NOTHING
-      RETURNING id
-    `;
-    if (!created.length) {
-      const [existing] = await sql<{ order_number: string; total: number | string; customer: Customer }>`
-        SELECT order_number, total, customer FROM orders WHERE id = ${requestId}
-      `;
+    const { data: created, error: createError } = await supabase
+      .from('orders')
+      .insert({
+        id: requestId,
+        order_number: orderNumber,
+        customer,
+        items: orderItems,
+        total,
+        status: 'New order',
+        payment_status: 'Awaiting confirmation',
+      })
+      .select('id')
+      .maybeSingle();
+    if (createError) {
+      if (createError.code !== '23505') throw createError;
+      const { data: existing, error: existingError } = await supabase
+        .from('orders')
+        .select('order_number, total, customer')
+        .eq('id', requestId)
+        .maybeSingle();
+      if (existingError) throw existingError;
       if (
         existing &&
         Number(existing.total) === total &&
@@ -357,26 +382,34 @@ async function route(
         409
       );
     }
+    if (!created) throw new Error('The order insert returned no record.');
     return res.status(201).json({ orderNumber, total, repeated: false });
   }
 
-  if (path.startsWith('/api/admin/')) await requireAdmin(req);
-
   if (method === 'GET' && path === '/api/admin/overview') {
-    const [products, orders, videos] = await Promise.all([
-      sql<ProductRow>`
-        SELECT id, name, category, description, price, image, badge, active
-        FROM products ORDER BY created_at DESC LIMIT 100
-      `,
-      sql<OrderRow>`
-        SELECT id, order_number, customer, items, total, status, payment_status, created_at
-        FROM orders ORDER BY created_at DESC LIMIT 100
-      `,
-      sql<VideoRow>`
-        SELECT id, title, caption, video_url, cover_url, created_at, active
-        FROM videos ORDER BY created_at DESC LIMIT 100
-      `,
+    const [productsResult, ordersResult, videosResult] = await Promise.all([
+      supabase
+        .from('products')
+        .select('id, name, category, description, price, image, badge, active')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      supabase
+        .from('orders')
+        .select('id, order_number, customer, items, total, status, payment_status, created_at')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      supabase
+        .from('videos')
+        .select('id, title, caption, video_url, cover_url, created_at, active')
+        .order('created_at', { ascending: false })
+        .limit(100),
     ]);
+    if (productsResult.error) throw productsResult.error;
+    if (ordersResult.error) throw ordersResult.error;
+    if (videosResult.error) throw videosResult.error;
+    const products = productsResult.data || [];
+    const orders = ordersResult.data || [];
+    const videos = videosResult.data || [];
     return res.status(200).json({
       productCount: products.filter(product => product.active).length,
       orderCount: orders.length,
@@ -406,34 +439,47 @@ async function route(
     ) {
       throw new HttpError('Enter a product name, valid category and price.', 400);
     }
-    const [created] = await sql<ProductRow>`
-      INSERT INTO products (id, name, category, description, price, image, badge, active)
-      VALUES (
-        ${id}, ${name}, ${category}, ${cleanText(body.description, 500)},
-        ${price}, ${cleanText(body.image, 1000)}, ${cleanText(body.badge, 40)}, true
-      )
-      ON CONFLICT (id) DO NOTHING
-      RETURNING id, name, category, description, price, image, badge, active
-    `;
-    if (!created) throw new HttpError('That product ID already exists. Choose another.', 409);
-    return res.status(201).json(productView(created));
+    const { data, error } = await supabase
+      .from('products')
+      .insert({
+        id,
+        name,
+        category,
+        description: cleanText(body.description, 500),
+        price,
+        image: cleanText(body.image, 1000),
+        badge: cleanText(body.badge, 40) || null,
+        active: true,
+      })
+      .select('id, name, category, description, price, image, badge, active')
+      .maybeSingle();
+    if (error) {
+      if (error.code === '23505') {
+        throw new HttpError('That product ID already exists. Choose another.', 409);
+      }
+      throw error;
+    }
+    if (!data) throw new Error('The product insert returned no record.');
+    return res.status(201).json(productView(data));
   }
 
   const productMatch = path.match(/^\/api\/admin\/products\/([^/]+)$/);
   if (method === 'PUT' && productMatch) {
     const id = decodeURIComponent(productMatch[1]);
     const body = await readJson(req);
-    const [old] = await sql<ProductRow>`
-      SELECT id, name, category, description, price, image, badge, active
-      FROM products WHERE id = ${id}
-    `;
+    const { data: old, error: readError } = await supabase
+      .from('products')
+      .select('id, name, category, description, price, image, badge, active')
+      .eq('id', id)
+      .maybeSingle();
+    if (readError) throw readError;
     if (!old) throw new HttpError('Product not found.', 404);
     const name = cleanText(body.name ?? old.name, 100);
     const category = cleanText(body.category ?? old.category, 30);
     const description = cleanText(body.description ?? old.description, 500);
     const price = Number(body.price ?? old.price);
     const image = cleanText(body.image ?? old.image, 1000);
-    const badge = cleanText(body.badge ?? old.badge, 40);
+    const badge = cleanText(body.badge ?? old.badge, 40) || null;
     const active = body.active === undefined ? old.active : body.active !== false;
     if (
       !name ||
@@ -443,15 +489,15 @@ async function route(
     ) {
       throw new HttpError('Check the product details and price.', 400);
     }
-    const [updated] = await sql<ProductRow>`
-      UPDATE products
-      SET name = ${name}, category = ${category}, description = ${description},
-          price = ${price}, image = ${image}, badge = ${badge}, active = ${active},
-          updated_at = now()
-      WHERE id = ${id}
-      RETURNING id, name, category, description, price, image, badge, active
-    `;
-    return res.status(200).json(productView(updated));
+    const { data, error } = await supabase
+      .from('products')
+      .update({ name, category, description, price, image, badge, active })
+      .eq('id', id)
+      .select('id, name, category, description, price, image, badge, active')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) throw new HttpError('Could not save this product.', 409);
+    return res.status(200).json(productView(data));
   }
 
   if (method === 'POST' && path === '/api/admin/videos') {
@@ -461,16 +507,20 @@ async function route(
     if (!title || !validVideoUrl(videoUrl)) {
       throw new HttpError('Upload a video or enter a valid secure video URL.', 400);
     }
-    const [created] = await sql<VideoRow>`
-      INSERT INTO videos (id, title, caption, video_url, cover_url, active)
-      VALUES (
-        ${`video_${randomUUID().replace(/-/g, '')}`},
-        ${title}, ${cleanText(body.caption, 500)}, ${videoUrl},
-        ${cleanText(body.coverUrl, 1200)}, true
-      )
-      RETURNING id, title, caption, video_url, cover_url, created_at, active
-    `;
-    return res.status(201).json(videoView(created));
+    const { data, error } = await supabase
+      .from('videos')
+      .insert({
+        id: `video_${randomUUID().replace(/-/g, '')}`,
+        title,
+        caption: cleanText(body.caption, 500),
+        video_url: videoUrl,
+        cover_url: cleanText(body.coverUrl, 1200),
+        active: true,
+      })
+      .select('id, title, caption, video_url, cover_url, created_at, active')
+      .single();
+    if (error) throw error;
+    return res.status(201).json(videoView(data));
   }
 
   const orderMatch = path.match(/^\/api\/admin\/orders\/([^/]+)$/);
@@ -504,16 +554,18 @@ async function route(
     if (!status && !paymentStatus) {
       throw new HttpError('Choose a valid order or payment status.', 400);
     }
-    const [updated] = await sql<OrderRow>`
-      UPDATE orders
-      SET status = COALESCE(${status}, status),
-          payment_status = COALESCE(${paymentStatus}, payment_status),
-          updated_at = now()
-      WHERE id = ${id}
-      RETURNING id, order_number, customer, items, total, status, payment_status, created_at
-    `;
-    if (!updated) throw new HttpError('Order not found.', 404);
-    return res.status(200).json(orderView(updated));
+    const { data, error } = await supabase
+      .from('orders')
+      .update({
+        ...(status ? { status } : {}),
+        ...(paymentStatus ? { payment_status: paymentStatus } : {}),
+      })
+      .eq('id', id)
+      .select('id, order_number, customer, items, total, status, payment_status, created_at')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) throw new HttpError('Order not found.', 404);
+    return res.status(200).json(orderView(data));
   }
 
   throw new HttpError('API route not found.', 404);

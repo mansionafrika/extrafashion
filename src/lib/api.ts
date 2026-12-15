@@ -4,6 +4,15 @@ type TokenGetter = () => Promise<string | null>;
 
 let tokenGetter: TokenGetter | undefined;
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
 export function setApiTokenGetter(getter: TokenGetter) {
   tokenGetter = getter;
 }
@@ -27,10 +36,11 @@ async function request<T>(
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(
+    throw new ApiError(
       typeof data.error === 'string'
         ? data.error
-        : 'The request could not be completed. Please try again.'
+        : 'The request could not be completed. Please try again.',
+      response.status
     );
   }
   return { data };
@@ -48,10 +58,11 @@ async function uploadFile<T>(path: string, file: File): Promise<ApiResult<T>> {
   const response = await fetch(path, { method: 'POST', headers, body: file });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(
+    throw new ApiError(
       typeof data.error === 'string'
         ? data.error
-        : 'The upload could not be completed. Please try again.'
+        : 'The upload could not be completed. Please try again.',
+      response.status
     );
   }
   return { data };

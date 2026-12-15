@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, auth } from '@appdeploy/client';
+import type { User } from '@supabase/supabase-js';
+import { api, ApiError, setApiTokenGetter } from './lib/api';
+import { getSupabaseClient } from './lib/supabase';
 import {
   Search,
   ShoppingBag,
@@ -9,14 +11,12 @@ import {
   Plus,
   Minus,
   Trash2,
-  Instagram,
   MapPin,
   Phone,
   ArrowLeft,
   Check,
   ShieldCheck,
   Package,
-  LayoutDashboard,
   LogOut,
   Pencil,
   Eye,
@@ -91,7 +91,12 @@ function App() {
     total: number;
   } | null>(null);
   const [notice, setNotice] = useState('');
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginSaving, setLoginSaving] = useState(false);
   const [admin, setAdmin] = useState(false);
   const [adminData, setAdminData] = useState<{
     products: Product[];
@@ -118,6 +123,34 @@ function App() {
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoSaving, setVideoSaving] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (localStorage.getItem('extra-fashion-theme') as 'light' | 'dark') || 'light');
+  const supabase = useMemo(() => getSupabaseClient(), []);
+
+  useEffect(() => {
+    let alive = true;
+    setApiTokenGetter(async () => {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      return data.session?.access_token || null;
+    });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (alive) {
+        setUser(session?.user || null);
+        setAuthReady(true);
+      }
+    });
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!alive) return;
+      if (error) setNotice('Could not check your sign-in. Please refresh.');
+      setUser(data.session?.user || null);
+      setAuthReady(true);
+    });
+    return () => {
+      alive = false;
+      subscription.unsubscribe();
+    };
+  }, [supabase]);
 
   useEffect(() => {
     let alive = true;
@@ -133,14 +166,6 @@ function App() {
           );
       });
     api.get('/api/storefront/videos').then(({ data }) => { if (alive) setVideos(data.videos || []); }).catch(() => {});
-    auth
-      .getUser()
-      .then(u => {
-        if (alive) setUser(u);
-      })
-      .catch(() => {
-        if (alive) setUser(null);
-      });
     return () => {
       alive = false;
     };
@@ -203,16 +228,12 @@ function App() {
     );
   }
   async function openAdmin() {
+    if (!authReady) {
+      setNotice('Sign-in is still loading. Please try again in a moment.');
+      return;
+    }
     if (!user) {
-      try {
-        await auth.signInWithRedirect();
-      } catch (e) {
-        setNotice(
-          e instanceof Error
-            ? e.message
-            : 'Sign-in could not start. Please try again.'
-        );
-      }
+      setLoginOpen(true);
       return;
     }
     try {
@@ -225,6 +246,45 @@ function App() {
         'Admin access is restricted to the Extra Fashion owner and invited administrators. Sign in with the owner account.'
       );
     }
+  }
+  async function signInAdmin(e: React.FormEvent) {
+    e.preventDefault();
+    if (loginSaving) return;
+    setLoginSaving(true);
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: loginEmail.trim(),
+        password: loginPassword,
+      });
+      if (error) throw error;
+      const { data } = await api.get('/api/admin/overview');
+      setAdminData(data);
+      setAdmin(true);
+      setView('admin');
+      setLoginOpen(false);
+      setLoginPassword('');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        await supabase.auth.signOut();
+      }
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : 'Sign-in failed. Check your email and password.'
+      );
+    } finally {
+      setLoginSaving(false);
+    }
+  }
+  async function signOutAdmin() {
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      setNotice(error.message);
+      return;
+    }
+    setAdmin(false);
+    setAdminData(null);
+    navigate('home');
   }
   async function refreshAdmin() {
     const { data } = await api.get('/api/admin/overview');
@@ -259,16 +319,13 @@ function App() {
     setSaving(true);
     try {
       let image = draft.image;
-      let imagePath = editing?.imagePath || '';
       if (productImageFile) {
         if (productImageFile.size > 4 * 1024 * 1024) throw new Error('Please choose an image under 4 MB.');
         if (!productImageFile.type.startsWith('image/')) throw new Error('Choose an image file such as JPG, PNG or WebP.');
-        const base64 = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read this image file.')); reader.readAsDataURL(productImageFile); });
-        const { data: uploaded } = await api.post('/api/admin/products/image-upload', { filename: productImageFile.name, contentType: productImageFile.type, base64 });
+        const { data: uploaded } = await api.uploadFile<{ url: string; path: string }>('/api/admin/products/image-upload', productImageFile);
         image = uploaded.url;
-        imagePath = uploaded.path;
       }
-      const payload = { ...draft, image, imagePath, price: Number(draft.price), active: true };
+      const payload = { ...draft, image, price: Number(draft.price), active: true };
       if (editing) await api.put('/api/admin/products/' + editing.id, payload);
       else await api.post('/api/admin/products', payload);
       await refreshAdmin();
@@ -314,9 +371,8 @@ function App() {
       let payload: Record<string, string> = { ...videoDraft };
       if (videoFile) {
         if (videoFile.size > 3 * 1024 * 1024) throw new Error('Please choose a video under 3 MB. Compress longer clips before uploading.');
-        const base64 = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read this video file.')); reader.readAsDataURL(videoFile); });
-        const { data: uploaded } = await api.post('/api/admin/videos/upload', { filename: videoFile.name, contentType: videoFile.type || 'video/mp4', base64 });
-        payload = { ...payload, videoPath: uploaded.path, videoUrl: '' };
+        const { data: uploaded } = await api.uploadFile<{ url: string; path: string }>('/api/admin/videos/upload', videoFile);
+        payload = { ...payload, videoUrl: uploaded.url };
       }
       await api.post('/api/admin/videos', payload);
       const { data } = await api.get('/api/storefront/videos');
@@ -398,6 +454,65 @@ function App() {
           <button onClick={() => setNotice('')} aria-label="Dismiss">
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {loginOpen && (
+        <div
+          className="auth-backdrop"
+          onMouseDown={event => {
+            if (event.target === event.currentTarget) setLoginOpen(false);
+          }}
+          role="presentation"
+        >
+          <section
+            className="auth-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-sign-in-title"
+          >
+            <button
+              className="auth-close"
+              onClick={() => setLoginOpen(false)}
+              aria-label="Close admin sign-in"
+            >
+              <X size={18} />
+            </button>
+            <p className="eyebrow">EXTRA FASHION — PRIVATE</p>
+            <h2 id="admin-sign-in-title">Admin sign in</h2>
+            <form onSubmit={signInAdmin}>
+              <label>
+                Email
+                <input
+                  type="email"
+                  autoComplete="username"
+                  value={loginEmail}
+                  onChange={event => setLoginEmail(event.target.value)}
+                  required
+                />
+              </label>
+              <label>
+                Password
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={event => setLoginPassword(event.target.value)}
+                  required
+                />
+              </label>
+              <button
+                className="button button-dark"
+                type="submit"
+                disabled={loginSaving}
+              >
+                {loginSaving ? 'Signing in…' : 'Sign in'}
+              </button>
+            </form>
+            <p className="admin-footnote">
+              Admin accounts are created by the shop owner.
+            </p>
+          </section>
         </div>
       )}
 
@@ -945,18 +1060,12 @@ function App() {
                 Shop <em>dashboard.</em>
               </h1>
               <p>
-                Signed in as {user?.name || user?.email || 'shop administrator'}
+                Signed in as {user?.email || 'shop administrator'}
               </p>
             </div>
             <button
               className="button button-outline"
-              onClick={() =>
-                auth.signOut().then(() => {
-                  setUser(null);
-                  setAdmin(false);
-                  navigate('home');
-                })
-              }
+              onClick={() => void signOutAdmin()}
             >
               <LogOut size={15} /> Sign out
             </button>

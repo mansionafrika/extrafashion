@@ -4,10 +4,12 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   base: './',
+  server: {
+    allowedHosts: ['sb-1wbg0lzy18ks.vercel.run'],
+  },
   build: {
-    outDir: process.env.APPDEPLOY_VITE_OUT_DIR || 'dist',
-    sourcemap:
-      process.env.APPDEPLOY_VITE_SOURCEMAP === 'hidden' ? 'hidden' : false,
+    outDir: 'dist',
+    sourcemap: false,
     target: ['chrome87', 'edge88', 'firefox78', 'safari14'],
   },
 });

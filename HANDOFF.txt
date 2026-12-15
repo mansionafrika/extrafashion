@@ -1,0 +1,64 @@
+EXTRA FASHION PROJECT HANDOFF
+Updated: 2026-12-15
+
+PROJECT
+- Local project: C:\Users\BEST\Documents\GitHub\extrafashion\source
+- Git remote: https://github.com/ramonatrix/source.git
+- Current branch at handoff: main
+- Vercel project shared by owner: https://vercel.com/vinwogaofficial-8332s-projects/extrafashion
+- Confirmed Supabase project ID: juudaarhtetylyfawfmz
+- Supabase URL: https://juudaarhtetylyfawfmz.supabase.co
+
+WORK COMPLETED
+- Studied the React + Vite storefront, Vercel API handler, and Supabase schema.
+- Updated README.md with Supabase Auth admin account setup, UID configuration,
+  SQL Editor instructions, and deployment guidance.
+- Updated .env.example to use the confirmed Supabase project URL. Keys and
+  admin UID remain placeholders; no secrets were added to the repository.
+- Owner ran db/schema.sql in the Supabase SQL Editor.
+- Production build succeeded with: npm.cmd run build
+- Committed these documentation/config example changes:
+  3587f1f Document Supabase admin setup
+
+ADMIN ACCOUNT / DEPLOYMENT STILL TO VERIFY
+- Create the shop owner under Supabase Authentication > Users, if not done.
+- Copy the owner's Auth User UID for SUPABASE_ADMIN_USER_ID.
+- In the Vercel extrafashion project, set Preview and Production variables:
+  VITE_SUPABASE_URL=https://juudaarhtetylyfawfmz.supabase.co
+  VITE_SUPABASE_PUBLISHABLE_KEY=<publishable key from this Supabase project>
+  SUPABASE_URL=https://juudaarhtetylyfawfmz.supabase.co
+  SUPABASE_SECRET_KEY=<server-only Supabase secret key>
+  SUPABASE_ADMIN_USER_ID=<shop owner's Auth User UID>
+- Never put SUPABASE_SECRET_KEY in a VITE_ variable, chat, or Git.
+- Redeploy Vercel after setting variables; verify storefront, API, and admin login.
+
+VERCEL CI STATUS
+- The user requested Vercel CI setup using: npx skills use vercel/ci@setup
+- Vercel CI documentation and setup skill were read.
+- No Vercel CI, Turborepo, or CI config changes have been made.
+- No CI setup PR was opened and no CI branch was pushed.
+- GitHub remote identifies ramonatrix/source, but the GitHub connector currently
+  returns no installations/repos and a 404 for ramonatrix/source.
+- Vercel CLI version available locally was 69.1.0, but no authenticated Vercel
+  account/project access was verified in the coding session.
+- Repository scripts are dev, build, preview. The dev/preview scripts are
+  persistent. There are no lint or test scripts. The setup skill restricts
+  opting into build unless an existing CI workflow already runs it without
+  secrets; no qualifying existing workflow was found.
+- To resume: authenticate the GitHub connector for the account that owns
+  ramonatrix/source, authenticate Vercel CLI with the team owning extrafashion,
+  then ask the coding agent to resume Vercel CI setup. Verify the repo/project
+  link before publishing any setup PR.
+
+ACCOUNT NOTES
+- The local Git commit email observed was ramonasmith972@gmail.com. This does
+  not identify the Codex account logged into VS Code.
+- User plans to sign out and use a different Codex account. After signing in,
+  reopen this project folder and provide this handoff file to the agent.
+
+SECURITY
+- The user previously shared a Supabase publishable key in chat. It is a
+  browser-safe publishable key, not the server secret. It was not written into
+  the repo by this agent. Consider rotating it if desired.
+- Do not include passwords, server secret keys, or private credentials in this
+  handoff file.
